@@ -88,6 +88,8 @@ def create_item(wbi, label, description, claims=None):
 
 
 def bot_pwd_login(authorization):
+    """Log in using bot password (BUG in WB? Can't create entities)."""
+
     BOT_NAME = authorization['BOT_NAME']
     BOT_PWD = authorization['BOT_PWD']
     USER_NAME = authorization['USER_NAME']
@@ -95,11 +97,21 @@ def bot_pwd_login(authorization):
                                      password=BOT_PWD, mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'])
     return login_instance
 
-def oauth_env_login():
-    consumer_token  = os.environ["WB_CONSUMER_TOKEN"]
-    consumer_secret = os.environ["WB_CONSUMER_SECRET"]
-    access_token    = os.environ["WB_ACCESS_TOKEN"]
-    access_secret   = os.environ["WB_ACCESS_SECRET"]
+def oauth_env_login(authorization=None):
+    """Log in using OAuth1 (BUG in WB? Can't create entities).
+
+Takes tokens and secrets from dict in authorization parameter, if given; else tries to find them in the shell's env."""
+
+    if authorization:
+        consumer_token=authorization['CONSUMER_TOKEN'],
+        consumer_secret=authorization['CONSUMER_SECRET'],
+        access_token=authorization['ACCESS_TOKEN'],
+        access_secret=authorization['ACCESS_SECRET']
+    else:
+        consumer_token  = os.environ["WB_CONSUMER_TOKEN"]
+        consumer_secret = os.environ["WB_CONSUMER_SECRET"]
+        access_token    = os.environ["WB_ACCESS_TOKEN"]
+        access_secret   = os.environ["WB_ACCESS_SECRET"]
 
     login_instance = wbi_login.OAuth1(
         consumer_token=consumer_token,
@@ -110,60 +122,15 @@ def oauth_env_login():
     return login_instance
 
 def main_account_login(authorization):
+    """Log in using main user account."""
+
     login_instance = wbi_login.Login(user=authorization['USER_NAME'], password=getpass.getpass('Admin1 password: '))
     return login_instance
 
-def oauth_login(authorization):
-    login_instance = wbi_login.OAuth1(
-                    consumer_token=authorization['CONSUMER_TOKEN'],
-                    consumer_secret=authorization['CONSUMER_SECRET'],
-                    access_token=authorization['ACCESS_TOKEN'],
-                    access_secret=authorization['ACCESS_SECRET'])
-    return login_instance
 
-
-def main():
-    with Path('../authorization.json').open(mode='r') as authorization_file:
-        authorization = json.load(authorization_file)
-
-    #with Path(CONFIG_FILE_PATH).open(mode='r') as config_file:
-    #    config = json.load(config_file)
-
-    #model = json.loads(MODEL_FILE.read_text())
-
-    log_file = str(Path(LOG_FILE_PATH))
-    logging.basicConfig(filename=LOG_FILE_PATH, force=True,
-                        format='%(asctime)s %(message)s', 
-                        datefmt='%Y/%m/%d %H:%M:%S',
-                        encoding='utf-8', 
-                        level=logging.WARNING)
-    console = logging.StreamHandler()               # defaults to sys.stderr
-    console.setFormatter(logging.Formatter(
-                            fmt='%(asctime)s %(message)s',
-                            datefmt='%Y/%m/%d %H:%M:%S')
-                        )
-    logging.getLogger().addHandler(console)
-
-    logger = logging.getLogger('make_ontology')
-    logger.debug('Start logging')  
-
-    logging.getLogger('wikibaseintegrator').setLevel(logging.DEBUG)
-    logging.getLogger('requests').setLevel(logging.DEBUG)
-    logging.getLogger('oauthlib').setLevel(logging.DEBUG)
-    logging.getLogger('requests_oauthlib').setLevel(logging.DEBUG) 
-
-
+def test_without_wbi(login_instance):
+        """This is only for testing purposes (to isolate why creating items didn't work)."""
     
-    wbi_config['USER_AGENT'] = f'{authorization["BOT_NAME"]} (https://litmeta.wikibase.cloud/wiki/User:{authorization["USER_NAME"]})'
-    wbi_config['MEDIAWIKI_API_URL'] = 'https://litmeta.wikibase.cloud/w/api.php'
-    wbi_config['WIKIBASE_URL'] = 'https://litmeta.wikibase.cloud'
-    wbi_config['TIMEOUT'] = (5, 30)
-
-    #login_instance = oauth_login(authorization=authorization)
-    login_instance = main_account_login(authorization=authorization)
-
-    if False:
-        # verify our rights
         csrf = login_instance.session.get(
         wbi_config['MEDIAWIKI_API_URL'],
         params={'action': 'query', 'meta': 'tokens', 'format': 'json'}).json()['query']['tokens']['csrftoken']
@@ -175,7 +142,7 @@ def main():
                                 "sitelinks":    {},
                                 "claims":       {},
                                 "type":         "item",
-                   }
+                    }
         
         variants = [{
                 'action': 'wbeditentity',
@@ -220,8 +187,51 @@ def main():
         
         for check in results:
             print("\n\n", check, "\n\n") 
-        exit()
+        
 
+def main():
+    with Path('../authorization.json').open(mode='r') as authorization_file:
+        authorization = json.load(authorization_file)
+
+    #with Path(CONFIG_FILE_PATH).open(mode='r') as config_file:
+    #    config = json.load(config_file)
+
+    #model = json.loads(MODEL_FILE.read_text())
+
+    #
+    # LOGGING
+    #
+    log_file = str(Path(LOG_FILE_PATH))
+    logging.basicConfig(filename=LOG_FILE_PATH, force=True,
+                        format='%(asctime)s %(message)s', 
+                        datefmt='%Y/%m/%d %H:%M:%S',
+                        encoding='utf-8', 
+                        level=logging.WARNING)
+    console = logging.StreamHandler()               # defaults to sys.stderr
+    console.setFormatter(logging.Formatter(
+                            fmt='%(asctime)s %(message)s',
+                            datefmt='%Y/%m/%d %H:%M:%S')
+                        )
+    logging.getLogger().addHandler(console)
+
+    logger = logging.getLogger('make_ontology')
+    logger.debug('Start logging')  
+
+    #logging.getLogger('wikibaseintegrator').setLevel(logging.DEBUG)
+    #logging.getLogger('requests').setLevel(logging.DEBUG)
+    #logging.getLogger('oauthlib').setLevel(logging.DEBUG)
+    #logging.getLogger('requests_oauthlib').setLevel(logging.DEBUG) 
+
+    #
+    # LOG IN
+    #     
+    wbi_config['USER_AGENT'] = f'{authorization["BOT_NAME"]} (https://litmeta.wikibase.cloud/wiki/User:{authorization["USER_NAME"]})'
+    wbi_config['MEDIAWIKI_API_URL'] = 'https://litmeta.wikibase.cloud/w/api.php'
+    wbi_config['WIKIBASE_URL'] = 'https://litmeta.wikibase.cloud'
+    wbi_config['TIMEOUT'] = (5, 30)
+
+    #login_instance = oauth_login(authorization=authorization)
+    login_instance = main_account_login(authorization=authorization)
     
     wbi = WikibaseIntegrator(login=login_instance)
 
@@ -236,19 +246,14 @@ def main():
     }
     ).json()
 
-    #print(info)
-
-    bot_info = login_instance.session.get(
-    wbi_config['MEDIAWIKI_API_URL'],
-    params={'action': 'query', 'meta': 'userinfo', 'uiprop': 'rights', 'format': 'json'}
-        ).json()
-    #print('\n====BOT INFO====\n')
-    #print(bot_info['query']['userinfo']['rights'])
+    logger.debug(info)
 
     #randhex = "{:x}".format(random.randrange(0, 2**48))
     #EDIT_SUMMARY=f'{BOTNAME}: test ([[:toolforge:editgroups/b/CB/{randhex}|details]])'
 
+    #
     # create an item
+    #
     new_item = wbi.item.new()
 
     # Add a label and a description (good practice for every entity)
@@ -262,8 +267,9 @@ def main():
     new_item.write()
     logger.info(f"Created item with ID: {new_item.id}")
 
-
-    # create a property ---
+    #
+    # create a property
+    #
     new_property = wbi.property.new(datatype=WikibaseDatatype.STRING)
     new_property.labels.set(language="en", value="Test")
     new_property.descriptions.set(
