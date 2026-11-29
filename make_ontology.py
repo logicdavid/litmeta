@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from wikibaseintegrator import WikibaseIntegrator, wbi_helpers, wbi_login, datatypes
 from wikibaseintegrator.wbi_enums import WikibaseDatatype
 from wikibaseintegrator.wbi_config import config as wbi_config
@@ -12,9 +14,14 @@ import os
 from time import sleep
 import getpass
 
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from typing import Optional
+
+
 CONFIG_FILE_PATH = 'config.json'
 LOG_FILE_PATH = 'logs/litmeta.log'
-MODEL_FILE_PATH = 'model.json'
+PROPERTY_SPECS_FILE_PATH = 'properties.json'
 
 PROPS = {'instance_of': None,
          }
@@ -22,70 +29,106 @@ ENTITIES = {
    'literary_work':None, 
 }
 
-# TODO: type must be 'property' or 'item'
-def _write_shared_entity(wbi, entity, type, labels, descriptions):
+
+#
+# HELPER FUNCTIONS
+#
+
+def _write_shared_entity(wbi, entity, labels, descriptions):
     """Handles setting metadata and writing."""
 
     for language, description in descriptions.items():
         entity.descriptions.set(language=language, value=description)
     for language, label in labels.items():
         entity.labels.set(language=language, value=label)
-        entity.write()
+    entity.write()
     return entity.id
 
+#
+# WRITING PROPERTIES
+#
+
+def load_property_specs(json_path: str | Path) -> list[PropertySpec]:
+    """Read a JSON file (a list of objects) into PropertySpec instances."""
+    with open(json_path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    return [PropertySpec(**item) for item in raw]
+
+def save_specs(json_path: str | Path, specs: list[PropertySpec]) -> None:
+    """Write specs (including IDs / timestamps) back to JSON atomically."""
+    path = Path(json_path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump([asdict(s) for s in specs], fh, indent=2, ensure_ascii=False)
+    tmp.replace(path)
+
+@dataclass
+class PropertySpec:
+    """Specification for a single Wikibase property.
+
+    `labels` and `descriptions` are dicts of language-code -> text, so one
+    property can carry translations for any number of languages.
+
+    `datatype` is required because ``wbi.property.new(datatype=...)`` needs it.
+    `id` and `created_at` are populated after creation (or after a successful
+    lookup of an existing property) and are what makes the JSON round‑trip
+    idempotent.
+    """
+    labels: dict[str, str]
+    descriptions: dict[str, str]
+    datatype: str
+    id: Optional[str] = None
+    created_at: Optional[str] = None
+
+def create_property(
+    wbi,
+    spec: PropertySpec,
+    wbi_config: dict,
+    *,
+    verbose: bool = True,) -> str:
+    """Ensure the property described by `spec` exists and return its PID.
+
+    * If ``spec.id`` is set, we assume it already exists and skip creation.
+    * Otherwise we fall back to a label search (English label if present),
+      and finally create the property.
+    * On creation, ``spec.id`` and ``spec.created_at`` are filled in‑place so
+      the caller can persist them via :func:`save_property_specs`.
+    """
+    # 1. Already tracked -> skip.
+    if spec.id:
+        if verbose:
+            print(f"Property {spec.labels!r} already has ID {spec.id}; skipping.")
+        return spec.id
+
+    # 2. Fallback: try to locate an existing property by label.
+    search_label = spec.labels.get("en") or next(iter(spec.labels.values()), None)
+    if search_label:
+        results = wbi_helpers.search_entities(
+            search_string=search_label,
+            mediawiki_api_url=wbi_config["MEDIAWIKI_API_URL"],
+            search_type="property",       # ← restricts to properties
+            language="en",
+            max_results=5,
+        )
+        if results:
+            spec.id = results[0]["id"]
+            return spec.id
+
+    # 3. Create it.
+    prop = wbi.property.new(datatype=spec.datatype)
+    _write_shared_entity(wbi, entity=prop, labels=spec.labels, descriptions=spec.descriptions)
+
+    spec.id = prop.id
+    spec.created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if verbose:
+        print(f"Created property {spec.labels!r} -> {spec.id}")
+    return spec.id
 
 
-def create_property(wbi, label, description, datatype):
-    """Create a Property."""
-    
-    search_results = wbi.session.get(
-        wbi_config['MEDIAWIKI_API_URL'],
-        params={
-            'action': 'wbsearchentities',
-            'search': label,
-            'language': 'en',
-            'type': 'property',
-            'format': 'json',
-        }
-    ).json()
 
-    # If a result exists, return its ID immediately.
-    if search_results.get('search'):
-        existing_id = search_results['search'][0]['id']
-        print(f"Property '{label}' already exists, ID: {existing_id}. Skipping creation.")
-        return existing_id
-
-    prop = wbi.property.new(datatype=datatype)
-    return _write_shared_entity(prop, label, description)
-
-def create_item(wbi, label, description, claims=None):
-    """Create a Item."""
-
-    search_results = wbi.session.get(
-            wbi_config['MEDIAWIKI_API_URL'],
-            params={
-                'action': 'wbsearchentities',
-                'search': label,
-                'language': 'en',
-                'type': 'item',
-                'format': 'json',
-            }
-        ).json()
-    
-    # If a result exists, return its ID immediately.
-    if search_results.get('search') and search_results['search'][0]['description'] == description:
-        existing_id = search_results['search'][0]['id']
-        print(f"Item '{label}' with descpriotion '{description}'\nalready exists, ID: {existing_id}. Skipping creation.")
-        return existing_id
-    
-    item = wbi.item.new()
-
-    if claims:
-        for claim in claims:
-            item.claims.add(claim)
-    
-    return _write_shared_entity(item, label, description)
-
+#
+# LOG IN FUNCTIONS
+#
 
 def bot_pwd_login(authorization):
     """Log in using bot password (BUG in WB? Can't create entities)."""
@@ -96,6 +139,7 @@ def bot_pwd_login(authorization):
     login_instance = wbi_login.Login(user=USER_NAME + '@' + BOT_NAME, 
                                      password=BOT_PWD, mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'])
     return login_instance
+
 
 def oauth_env_login(authorization=None):
     """Log in using OAuth1 (BUG in WB? Can't create entities).
@@ -128,67 +172,10 @@ def main_account_login(authorization):
     return login_instance
 
 
-def test_without_wbi(login_instance):
-        """This is only for testing purposes (to isolate why creating items didn't work)."""
-    
-        csrf = login_instance.session.get(
-        wbi_config['MEDIAWIKI_API_URL'],
-        params={'action': 'query', 'meta': 'tokens', 'format': 'json'}).json()['query']['tokens']['csrftoken']
-
-        payload = {
-                                "labels":       {"en": {"language": "en", "value": "Test"}},
-                                "descriptions": {"en": {"language": "en", "value": "Created during testing log in methods"}},
-                                "aliases":      {},
-                                "sitelinks":    {},
-                                "claims":       {},
-                                "type":         "item",
-                    }
+#
+#   MAIN
+#
         
-        variants = [{
-                'action': 'wbeditentity',
-                'new': 'item',
-                'data': '{}',
-                'token': csrf,
-                'format': 'json',
-            },
-            {
-                'action': 'wbeditentity',
-                'new':    'item',
-                'data':   json.dumps(payload),
-                'token':  csrf,
-                'format': 'json',
-            },
-            {
-                'action': 'wbeditentity',
-                'new':    'item',
-                'data':   '{}',
-                'token':  csrf,
-                'maxlag': 5,
-                'format': 'json',
-            },
-            {
-                'action': 'wbeditentity',
-                'new':    'item',
-                'data':   json.dumps(payload),
-                'token':  csrf,
-                'maxlag': 5,
-                'format': 'json',
-            }
-        ]
-
-        results = []
-        
-        for data in variants:
-            check = login_instance.session.post(
-                wbi_config['MEDIAWIKI_API_URL'],
-                data=data).json()
-            results.append(check)
-            sleep(5)
-        
-        for check in results:
-            print("\n\n", check, "\n\n") 
-        
-
 def main():
     with Path('../authorization.json').open(mode='r') as authorization_file:
         authorization = json.load(authorization_file)
@@ -252,36 +239,16 @@ def main():
     #EDIT_SUMMARY=f'{BOTNAME}: test ([[:toolforge:editgroups/b/CB/{randhex}|details]])'
 
     #
-    # create an item
+    # CREATE ITEMS
     #
-    new_item = wbi.item.new()
 
-    # Add a label and a description (good practice for every entity)
-    new_item.labels.set(language="en", value="Example Entity")
-    new_item.descriptions.set(language="en", value="Another sample item")
+    properties = load_property_specs(PROPERTY_SPECS_FILE_PATH)
 
-    #login_instance.generate_edit_credentials()
-
-    # Write the item to your instance
-    #new_item.write(login=login_instance)
-    new_item.write()
-    logger.info(f"Created item with ID: {new_item.id}")
-
-    #
-    # create a property
-    #
-    new_property = wbi.property.new(datatype=WikibaseDatatype.STRING)
-    new_property.labels.set(language="en", value="Test")
-    new_property.descriptions.set(
-        language="en", value="Just a test"
-    )
-    #new_property.write(login=login_instance)
-    new_property.write()
-    logger.info(f"Created item with ID: {new_property.id}")
-
-    # The written property now has an ID (e.g., "P1") – we need it for the item claim
-    property_id = new_property.id
-
+    try:
+        for property in properties:
+            create_property(wbi, spec=property, wbi_config=wbi_config)
+    finally:
+        save_specs(PROPERTY_SPECS_FILE_PATH, properties)
 
 if __name__ == "__main__":
     main()
