@@ -162,7 +162,7 @@ def main():
     #login_instance = oauth_login(authorization=authorization)
     login_instance = main_account_login(authorization=authorization)
 
-    if True:
+    if False:
         # verify our rights
         csrf = login_instance.session.get(
         wbi_config['MEDIAWIKI_API_URL'],
