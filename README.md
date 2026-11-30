@@ -12,7 +12,7 @@ and enter your password when prompted. It will create each property described in
 ## TODO: 
  - Create properties.json and items.json describing our data model(s).
  - Use different files for inputting new properties and saving ID and timestamp, and allow to set the names on the commandline.
- - Put ID and creation time as subfields in a separate field in json called `LitMetaBot_data` and adapt script accordingly.
+ - Put ID and creation time as subfields in a separate field in the `.json` output, called `LitMetaBot_data`; adapt script accordingly.
  - Extend the script so it will create items from an items.json in a similar fashion.
  - Write script to upload data entities.
  - Upload.
