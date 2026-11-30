@@ -20,10 +20,10 @@ and enter your password when prompted. It will create each property described in
 If your `authorization.json` also holds credentials for other wikis, put the litmeta ones in a `"litmeta": { ... }` section; only that section is used then. `--auth PATH` points to a different file.
 
 ## TODO: 
- - Create properties.json and items.json describing our data model(s).
- - Use different files for inputting new properties and saving ID and timestamp, and allow to set the names on the commandline.
- - Put ID and creation time as subfields in a separate field in the `.json` output, called `LitMetaBot_data`; adapt script accordingly.
+
+Developer guidelines: Avoid unecessary complexity. Fewer features with less code are almost always better, unless it impacts performance heavily or poses a security risk. Only implement features that are explicitly asked for. Concise and easy to understand code is valued above all else. Suggestions for simplification are welcome.
+
+ - Put ID and creation time as subfields of a separate field in the `.json` output, the separate field being called `LitMetaBot_data`; adapt script accordingly.
+ - Make commandline options to pass `.json` with new properties to create, and where to save the `.json` with the added `LitMetaBot_data` fields `id` and creation date. Default behaviour should be to take `properties.json` from stdin and append created ones to `properties_created_cache.json`. Default behaviour should be never to create properties with labels that already have been created (enough to check cache for now). We don't plan to create properties and items with identical labels at all).
  - Extend the script so it will create items from an items.json in a similar fashion.
- - Write script to upload data entities.
- - Upload.
- - Write script to translate between datamodels, and to export to wikidata.
+ - Add a simple commandline switch to choose login mode (main user, bot password, or OAuth1), regardless of what authentification file or environment contains.
