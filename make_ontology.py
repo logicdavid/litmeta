@@ -82,17 +82,52 @@ class PropertySpec:
     id: Optional[str] = None
     created_at: Optional[str] = None
 
+def _normalise_label(label: str) -> str:
+    """Compare labels ignoring case and surrounding / repeated whitespace."""
+    return ' '.join(label.split()).casefold()
+
+
+def find_existing_property(spec: PropertySpec, mediawiki_api_url: str) -> list[tuple[str, str, str]]:
+    """Return existing properties whose label equals one of the spec's labels.
+
+    Checks each language of ``spec.labels`` separately. Wikibase search matches by
+    prefix, ignores case and also looks at aliases and other languages, so a hit
+    only counts if it is a *label* in the *same language* that is equal to ours
+    (ignoring case and whitespace). Returns (property ID, language, matched label)
+    tuples, possibly for several different properties.
+    """
+    matches = []
+    for lang, label in spec.labels.items():
+        results = wbi_helpers.search_entities(
+            search_string=' '.join(label.split()),
+            mediawiki_api_url=mediawiki_api_url,
+            search_type="property",
+            language=lang,
+            strict_language=True,
+            max_results=50,
+            dict_result=True,
+        )
+        for result in results:
+            match = result['match']
+            if (match['type'] == 'label' and match['language'] == lang
+                    and _normalise_label(match['text']) == _normalise_label(label)):
+                matches.append((result['id'], lang, match['text']))
+    return matches
+
+
 def create_property(
     wbi,
     spec: PropertySpec,
     wbi_config: dict,
     *,
-    verbose: bool = True,) -> str:
+    verbose: bool = True,) -> Optional[str]:
     """Ensure the property described by `spec` exists and return its PID.
 
     * If ``spec.id`` is set, we assume it already exists and skip creation.
-    * Otherwise we fall back to a label search (English label if present),
-      and finally create the property.
+    * Otherwise we look for an existing property with an identical label in any
+      of the spec's languages (see :func:`find_existing_property`) and reuse it.
+      If labels match *different* properties, we warn and return None.
+    * Otherwise we create the property.
     * On creation, ``spec.id`` and ``spec.created_at`` are filled in‑place so
       the caller can persist them via :func:`save_property_specs`.
     """
@@ -102,19 +137,20 @@ def create_property(
             print(f"Property {spec.labels!r} already has ID {spec.id}; skipping.")
         return spec.id
 
-    # 2. Fallback: try to locate an existing property by label.
-    search_label = spec.labels.get("en") or next(iter(spec.labels.values()), None)
-    if search_label:
-        results = wbi_helpers.search_entities(
-            search_string=search_label,
-            mediawiki_api_url=wbi_config["MEDIAWIKI_API_URL"],
-            search_type="property",       # ← restricts to properties
-            language="en",
-            max_results=5,
-        )
-        if results:
-            spec.id = results[0]["id"]
-            return spec.id
+    # 2. Fallback: reuse an existing property whose label matches exactly.
+    matches = find_existing_property(spec, wbi_config["MEDIAWIKI_API_URL"])
+    matched_ids = {pid for pid, _, _ in matches}
+    if len(matched_ids) > 1:
+        details = ', '.join(f'{pid} ({lang}: {text!r})' for pid, lang, text in matches)
+        print(f"WARNING: labels of {spec.labels!r} match different existing properties: {details}. "
+              f"Skipping; resolve this by hand and set the ID in {PROPERTY_SPECS_FILE_PATH}.")
+        return None
+    if matched_ids:
+        pid, lang, text = matches[0]
+        spec.id = pid
+        if verbose:
+            print(f"Property {spec.labels!r} matches existing {pid} ({lang} label {text!r}); reusing it.")
+        return spec.id
 
     # 3. Create it.
     prop = wbi.property.new(datatype=spec.datatype)

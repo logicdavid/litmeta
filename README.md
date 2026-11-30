@@ -7,7 +7,7 @@ Run the script with
 ```shell
 python make_ontology.py
 ```
-and enter your password when prompted. It will create each property described in `properties.json`; provided we do not have a record of having created this property already and provided , and the new property isn't so similar to an already existing one that a quick search turns up a match (this should probably be improved somewhat). Any created property gets its ID and a timestamp saved in `properties.json`. 
+and enter your password when prompted. It will create each property described in `properties.json`; provided we do not have a record of having created this property already, and no existing property has the same label in one of the languages given (ignoring case and extra whitespace). If one does, its ID is reused instead; if labels in different languages match different existing properties, the property is skipped with a warning so it can be resolved by hand. Any created property gets its ID and a timestamp saved in `properties.json`. 
 
 ## TODO: 
  - Create properties.json and items.json describing our data model(s).
