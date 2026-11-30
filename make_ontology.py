@@ -6,6 +6,7 @@ from wikibaseintegrator.wbi_config import config as wbi_config
 from wikibaseintegrator.entities import ItemEntity
 from wikibaseintegrator.models import Qualifiers, References, Reference
 from wikibaseintegrator.wbi_enums import ActionIfExists
+import argparse
 import logging
 import json
 import random
@@ -132,46 +133,117 @@ def create_property(
 # LOG IN FUNCTIONS
 #
 
+# Bot passwords and OAuth consumers only get the rights covered by the grants
+# chosen when creating them. Wikibase maps its rights onto grants like this:
+#   "Edit existing pages"          (editpage)           -> item-term, property-term
+#   "Create, edit, and move pages" (createeditmovepage) -> createpage, property-create
+# Without the second grant, login succeeds but creating entities fails.
+REQUIRED_RIGHTS = {
+    'edit': 'Edit existing pages',
+    'item-term': 'Edit existing pages',
+    'property-term': 'Edit existing pages',
+    'createpage': 'Create, edit, and move pages',
+    'property-create': 'Create, edit, and move pages',
+}
+
+OAUTH_KEYS = ('CONSUMER_TOKEN', 'CONSUMER_SECRET', 'ACCESS_TOKEN', 'ACCESS_SECRET')
+LOGIN_METHODS = ('auto', 'oauth', 'bot', 'main')
+
+
+def load_authorization(path: str | Path) -> dict:
+    """Read the authorization file.
+
+    If the file has a "litmeta" section, only that section is used. This lets
+    one authorization.json hold credentials for several wikis (e.g. Wikidata
+    and litmeta) without their keys colliding. Otherwise the whole file is used.
+    """
+    with Path(path).open(mode='r', encoding='utf-8') as fh:
+        data = json.load(fh)
+    return data.get('litmeta', data)
+
+
 def bot_pwd_login(authorization):
-    """Log in using bot password (BUG in WB? Can't create entities)."""
+    """Log in with a bot password created at Special:BotPasswords.
 
-    BOT_NAME = authorization['BOT_NAME']
-    BOT_PWD = authorization['BOT_PWD']
-    USER_NAME = authorization['USER_NAME']
-    login_instance = wbi_login.Login(user=USER_NAME + '@' + BOT_NAME, 
-                                     password=BOT_PWD, mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'])
-    return login_instance
+    Uses USER_NAME, BOT_NAME and BOT_PWD; prompts for the password if BOT_PWD is empty.
+    The bot password needs the grants listed in REQUIRED_RIGHTS.
+    """
+    user = f"{authorization['USER_NAME']}@{authorization['BOT_NAME']}"
+    password = authorization.get('BOT_PWD') or getpass.getpass(f'Bot password for {user}: ')
+    return wbi_login.Login(user=user, password=password,
+                           mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'])
 
 
-def oauth_env_login(authorization=None):
-    """Log in using OAuth1 (BUG in WB? Can't create entities).
+def oauth_login(authorization=None):
+    """Log in with an owner-only OAuth 1.0a consumer.
 
-Takes tokens and secrets from dict in authorization parameter, if given; else tries to find them in the shell's env."""
-
-    if authorization:
-        consumer_token=authorization['CONSUMER_TOKEN'],
-        consumer_secret=authorization['CONSUMER_SECRET'],
-        access_token=authorization['ACCESS_TOKEN'],
-        access_secret=authorization['ACCESS_SECRET']
+    Takes the four tokens from the authorization dict if all are set there;
+    otherwise from the environment variables WB_CONSUMER_TOKEN, WB_CONSUMER_SECRET,
+    WB_ACCESS_TOKEN and WB_ACCESS_SECRET.
+    """
+    if authorization and all(authorization.get(key) for key in OAUTH_KEYS):
+        creds = {key: authorization[key] for key in OAUTH_KEYS}
     else:
-        consumer_token  = os.environ["WB_CONSUMER_TOKEN"]
-        consumer_secret = os.environ["WB_CONSUMER_SECRET"]
-        access_token    = os.environ["WB_ACCESS_TOKEN"]
-        access_secret   = os.environ["WB_ACCESS_SECRET"]
+        missing = [f'WB_{key}' for key in OAUTH_KEYS if not os.environ.get(f'WB_{key}')]
+        if missing:
+            raise SystemExit(f"OAuth login: tokens not found in authorization file or environment ({', '.join(missing)}).")
+        creds = {key: os.environ[f'WB_{key}'] for key in OAUTH_KEYS}
 
-    login_instance = wbi_login.OAuth1(
-        consumer_token=consumer_token,
-        consumer_secret=consumer_secret,
-        access_token=access_token,
-        access_secret=access_secret,
+    return wbi_login.OAuth1(
+        consumer_token=creds['CONSUMER_TOKEN'],
+        consumer_secret=creds['CONSUMER_SECRET'],
+        access_token=creds['ACCESS_TOKEN'],
+        access_secret=creds['ACCESS_SECRET'],
+        mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'],
     )
-    return login_instance
+
 
 def main_account_login(authorization):
-    """Log in using main user account."""
+    """Log in with the main user account, prompting for the password.
 
-    login_instance = wbi_login.Login(user=authorization['USER_NAME'], password=getpass.getpass('Admin1 password: '))
-    return login_instance
+    Uses action=clientlogin, since main-account login via action=login is deprecated.
+    """
+    user = authorization['USER_NAME']
+    return wbi_login.Clientlogin(user=user, password=getpass.getpass(f'Password for {user}: '),
+                                 mediawiki_api_url=wbi_config['MEDIAWIKI_API_URL'])
+
+
+def choose_login_method(authorization) -> str:
+    """Pick OAuth if all tokens are set, else bot password if BOT_NAME is set, else main account."""
+    if all(authorization.get(key) for key in OAUTH_KEYS):
+        return 'oauth'
+    if authorization.get('BOT_NAME'):
+        return 'bot'
+    return 'main'
+
+
+def login(authorization, method: str = 'auto'):
+    """Log in with the given method ('auto' chooses one from the authorization dict)."""
+    if method == 'auto':
+        method = choose_login_method(authorization)
+    logins = {'oauth': oauth_login, 'bot': bot_pwd_login, 'main': main_account_login}
+    return method, logins[method](authorization)
+
+
+def check_rights(login_instance) -> str:
+    """Ask the API who we are logged in as and stop if rights needed for creating entities are missing."""
+    info = login_instance.session.get(
+        wbi_config['MEDIAWIKI_API_URL'],
+        params={'action': 'query', 'meta': 'userinfo', 'uiprop': 'rights', 'format': 'json'},
+        timeout=wbi_config['TIMEOUT'],
+    ).json()['query']['userinfo']
+
+    if 'anon' in info:
+        raise SystemExit('Not logged in: the API treats this session as anonymous.')
+
+    missing = sorted(set(REQUIRED_RIGHTS) - set(info.get('rights', [])))
+    if missing:
+        grants = sorted({REQUIRED_RIGHTS[right] for right in missing})
+        raise SystemExit(
+            f"Logged in as {info['name']}, but these rights are missing: {', '.join(missing)}.\n"
+            f"Edit your bot password / OAuth consumer and tick these grants: {', '.join(grants)}."
+        )
+    return info['name']
 
 
 #
@@ -179,8 +251,14 @@ def main_account_login(authorization):
 #
         
 def main():
-    with Path('../authorization.json').open(mode='r') as authorization_file:
-        authorization = json.load(authorization_file)
+    parser = argparse.ArgumentParser(description='Create the properties described in properties.json on litmeta.wikibase.cloud.')
+    parser.add_argument('--login', choices=LOGIN_METHODS, default='auto',
+                        help="login method (default: auto = OAuth if all tokens are set, else bot password if BOT_NAME is set, else main account)")
+    parser.add_argument('--auth', default='../authorization.json',
+                        help='path to the authorization file (default: ../authorization.json)')
+    args = parser.parse_args()
+
+    authorization = load_authorization(args.auth)
 
     #with Path(CONFIG_FILE_PATH).open(mode='r') as config_file:
     #    config = json.load(config_file)
@@ -214,28 +292,17 @@ def main():
     #
     # LOG IN
     #     
-    wbi_config['USER_AGENT'] = f'{authorization["BOT_NAME"]} (https://litmeta.wikibase.cloud/wiki/User:{authorization["USER_NAME"]})'
+    bot_name = authorization.get("BOT_NAME") or "LitMetaBot"
+    wbi_config['USER_AGENT'] = f'{bot_name} (https://litmeta.wikibase.cloud/wiki/User:{authorization["USER_NAME"]})'
     wbi_config['MEDIAWIKI_API_URL'] = 'https://litmeta.wikibase.cloud/w/api.php'
     wbi_config['WIKIBASE_URL'] = 'https://litmeta.wikibase.cloud'
     wbi_config['TIMEOUT'] = (5, 30)
 
-    #login_instance = oauth_login(authorization=authorization)
-    login_instance = main_account_login(authorization=authorization)
-    
+    method, login_instance = login(authorization, method=args.login)
+    user = check_rights(login_instance)
+    print(f'Logged in as {user} (login method: {method}).')
+
     wbi = WikibaseIntegrator(login=login_instance)
-
-    # Ask the API who we are and what rights are active
-    info = login_instance.session.get(
-    wbi_config['MEDIAWIKI_API_URL'],
-    params={
-        'action': 'query',
-        'meta': 'userinfo',
-        'uiprop': 'rights',
-        'format': 'json',
-    }
-    ).json()
-
-    logger.debug(info)
 
     #randhex = "{:x}".format(random.randrange(0, 2**48))
     #EDIT_SUMMARY=f'{BOTNAME}: test ([[:toolforge:editgroups/b/CB/{randhex}|details]])'
