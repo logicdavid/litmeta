@@ -44,6 +44,14 @@ def _write_shared_entity(wbi, entity, labels, descriptions):
     entity.write()
     return entity.id
 
+def save_specs(json_path: str | Path, specs: list[PropertySpec]) -> None:
+    """Write specs (including IDs / timestamps) back to JSON atomically."""
+    path = Path(json_path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump([asdict(s) for s in specs], fh, indent=2, ensure_ascii=False)
+    tmp.replace(path)
+
 #
 # WRITING PROPERTIES
 #
@@ -54,13 +62,7 @@ def load_property_specs(json_path: str | Path) -> list[PropertySpec]:
         raw = json.load(fh)
     return [PropertySpec(**item) for item in raw]
 
-def save_specs(json_path: str | Path, specs: list[PropertySpec]) -> None:
-    """Write specs (including IDs / timestamps) back to JSON atomically."""
-    path = Path(json_path)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump([asdict(s) for s in specs], fh, indent=2, ensure_ascii=False)
-    tmp.replace(path)
+
 
 @dataclass
 class PropertySpec:
