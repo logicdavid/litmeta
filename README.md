@@ -10,9 +10,11 @@ python make_ontology.py
 and enter your password when prompted. It will create each property described in `properties.json`; provided we do not have a record of having created this property already and provided , and the new property isn't so similar to an already existing one that a quick search turns up a match (this should probably be improved somewhat). Any created property gets its ID and a timestamp saved in `properties.json`. 
 
 ## TODO: 
+ - Create properties.json and items.json describing our data model(s).
  - Use different files for inputting new properties and saving ID and timestamp, and allow to set the names on the commandline.
+ - Put ID and creation time as subfields in a separate field in json called `LitMetaBot_data` and adapt script accordingly.
  - Extend the script so it will create items from an items.json in a similar fashion.
- - Create properties.json and items.json to match our data model(s).
  - Write script to upload data entities.
  - Upload.
+ - Make it work with bot password and/or OAuth1 instead of main user login.
  - Write script to translate between datamodels, and to export to wikidata.
